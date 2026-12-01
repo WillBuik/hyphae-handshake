@@ -1,6 +1,9 @@
 use std::{net::UdpSocket, sync::Arc};
 
+use hyphae_handshake::buffer::Buffer;
 use hyphae_handshake::crypto::SyncCryptoBackend;
+use hyphae_handshake::customization::{HandshakeInfo, PayloadDriver};
+use hyphae_handshake::Error;
 use hyphae_handshake::{customization::SyncHandshakeConfig, quic::HYPHAE_H_V1_QUIC_V1_VERSION};
 use quinn_proto::{crypto::ServerConfig as CryptoServerConfig, transport_parameters::TransportParameters, ConnectionId, Side};
 use rand_core::OsRng;
@@ -97,6 +100,71 @@ where
     let (client_handshake_rs, server_handshake_rs) = tokio::join!(client_task, server_task);
     assert_eq!(client_handshake_rs, server_public, "server had unexpected public key");
     assert_eq!(server_handshake_rs, client_public, "client had unexpected public key");
+}
+
+/// A payload too long for one packet, so each handshake message is cut
+/// across several and arrives in pieces.
+#[derive(Clone)]
+struct LongPayload;
+
+const LONG_PAYLOAD: [u8; 4000] = [7; 4000];
+
+impl PayloadDriver for LongPayload {
+    fn write_noise_payload(&mut self, payload_buffer: &mut impl Buffer, _: &mut impl HandshakeInfo) -> Result<(), Error> {
+        payload_buffer.extend_from_slice(&LONG_PAYLOAD).map_err(|_| Error::BufferSize)
+    }
+
+    fn read_noise_payload(&mut self, payload: &[u8], _: &mut impl HandshakeInfo) -> Result<(), Error> {
+        match payload == LONG_PAYLOAD {
+            true => Ok(()),
+            false => Err(Error::HandshakeFailed),
+        }
+    }
+}
+
+impl QuinnHandshakeData for LongPayload {
+    type HandshakeData = ();
+    type PeerIdentity = HyphaePeerIdentity;
+
+    fn handshake_data(&self) -> Option<Self::HandshakeData> {
+        Some(())
+    }
+
+    fn peer_identity(&self, remote_public: Option<&[u8]>, final_handshake_hash: Option<&[u8]>) -> Option<Self::PeerIdentity> {
+        Some(HyphaePeerIdentity::new(remote_public, final_handshake_hash))
+    }
+}
+
+/// The responder should not panic when asked to write before the initiator's
+/// first message had arrived whole.
+#[tokio::test]
+async fn quinn_handshake_messages_across_packets_test() {
+    let protocol = "Noise_IK_25519_ChaChaPoly_SHA256";
+    let initiator_s = RustCryptoBackend.new_secret_key(&mut OsRng);
+    let responder_s = RustCryptoBackend.new_secret_key(&mut OsRng);
+    let responder_public = RustCryptoBackend.public_key(&responder_s).to_vec();
+
+    let client_crypto =
+        HandshakeBuilder::new(protocol)
+        .with_static_key(&initiator_s)
+        .with_remote_public(&responder_public)
+        .with_cloned_payload_driver(LongPayload)
+        .build(RustCryptoBackend)
+        .unwrap();
+
+    let server_crypto =
+        HandshakeBuilder::new(protocol)
+        .with_static_key(&responder_s)
+        .with_cloned_payload_driver(LongPayload)
+        .build(RustCryptoBackend)
+        .unwrap();
+
+    echo_server_test(
+        client_crypto,
+        server_crypto,
+        Some(RustCryptoBackend.public_key(&initiator_s).to_vec()),
+        Some(responder_public.clone()),
+    ).await;
 }
 
 #[test]

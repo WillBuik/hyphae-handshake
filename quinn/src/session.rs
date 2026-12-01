@@ -77,7 +77,7 @@ where
             Some(h) => h,
             None => {
                 if !self.initiator {
-                    unreachable!();
+                    return Ok(None);
                 }
                 self.handshake.insert(
                     AllocHyphaeHandshake::new_initiator(
