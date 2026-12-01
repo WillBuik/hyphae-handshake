@@ -641,6 +641,39 @@ impl HandshakeMessage {
     }
 }
 
+struct Frames<'a> {
+    remaining: &'a [u8],
+    message: HandshakeMessage,
+    from_initiator: bool,
+}
+
+impl<'a> Frames<'a> {
+    fn new(cursor: &'a [u8], message: HandshakeMessage, from_initiator: bool) -> Self {
+        Self{remaining: cursor, message, from_initiator}
+    }
+}
+
+impl<'a> Iterator for Frames<'a> {
+    type Item = Result<(Option<PayloadFrame>, &'a [u8]), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (&frame_id, remaining) = core::mem::take(&mut self.remaining).split_first()?;
+
+        Some((|| -> Self::Item {
+            let frame_type = PayloadFrame::from_id(frame_id)?;
+        
+            if let Some(frame_type) = frame_type {
+                frame_type.ok_in(self.message, self.from_initiator)?;
+            }
+
+            let (frame_payload, remaining) = PayloadFrame::get_frame_payload(frame_type, &remaining)?;
+            self.remaining = remaining;
+
+            Ok((frame_type, frame_payload))
+        })())
+    }
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PayloadFrame {
@@ -700,10 +733,7 @@ impl PayloadFrame {
             None | Some(Self::TransportParameters) => {
                 // todo, better varint decoding
                 let prefix_len = VarIntSize::from_msb(remaining.get(0).copied().ok_or(Error::HandshakeFailed)?);
-                if remaining.len() < prefix_len.len() {
-                    return Err(Error::HandshakeFailed);
-                }
-                let (prefix, r) = remaining.split_at(prefix_len.len());
+                let (prefix, r) = remaining.split_at_checked(prefix_len.len()).ok_or(Error::HandshakeFailed)?;
                 remaining = r;
                 let mut prefix64 = [0u8; 8];
                 prefix64[8 - prefix.len()..].copy_from_slice(prefix);
@@ -711,31 +741,10 @@ impl PayloadFrame {
                 u64::from_be_bytes(prefix64).try_into().map_err(|_| Error::HandshakeFailed)?
             }
         };
-        if payload_len > remaining.len() {
-            return Err(Error::HandshakeFailed)
-        }
-        Ok(remaining.split_at(payload_len))
+        remaining.split_at_checked(payload_len).ok_or(Error::HandshakeFailed)
     }
 
-    pub fn next_frame(remaining: &[u8], message: HandshakeMessage, from_initiator: bool) -> Result<Option<(Self, &[u8], &[u8])>, Error> {
-        let Some(frame_id) = remaining.get(0).cloned() else {
-            return Ok(None);
-        };
-
-        let frame_type = Self::from_id(frame_id)?;
-        if let Some(frame_type) = frame_type {
-            frame_type.ok_in(message, from_initiator)?;
-        }
-        let (frame_payload, remaining) = Self::get_frame_payload(frame_type, &remaining[1..])?;
-
-        match frame_type {
-            Some(frame_type) if frame_type != Self::Padding =>
-                Ok(Some((frame_type, frame_payload, remaining))),
-
-            _ => Self::next_frame(remaining, message, from_initiator), // todo, this could be an issue if it isn't a tail call
-        }
-    }
-    
+   
 }
 
 struct NoiseHandshakeWrapper<'a, X: NoiseHandshake> {
@@ -903,22 +912,21 @@ impl <'a> MessageReader<'a> {
             return Err(Error::Internal);
         }
 
-        let mut frame_cursor = &self.payload[1..];
+        let frame_cursor = &self.payload[1..];
         let mut transport_params = None;
         let mut application_payload = None;
 
-        loop {
-            let Some((frame, payload, remaining)) = PayloadFrame::next_frame(frame_cursor, self.message_type, true)? else {
-                break;
-            };
-            match frame {
-                PayloadFrame::ApplicationPayload if application_payload.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::ApplicationPayload => application_payload = Some(payload),
-                PayloadFrame::TransportParameters if transport_params.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::TransportParameters => transport_params = Some(payload),
-                _ => {}
+        for frame in Frames::new(frame_cursor, self.message_type, true) {
+            match frame? {
+                (Some(PayloadFrame::Padding) | None, _) => {}
+                (Some(PayloadFrame::ApplicationPayload), payload) => if application_payload.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(PayloadFrame::TransportParameters), payload) => if transport_params.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(_), _) => return Err(Error::HandshakeFailed),
             }
-            frame_cursor = remaining;
         }
 
         if let Some(true) = application_payload.map(|s| s.is_empty()) {
@@ -940,19 +948,17 @@ impl <'a> MessageReader<'a> {
             return Err(Error::Internal);
         }
 
-        let mut frame_cursor = &self.payload[1..];
+        let frame_cursor = &self.payload[1..];
         let mut deferred_hash = None;
 
-        loop {
-            let Some((frame, payload, remaining)) = PayloadFrame::next_frame(frame_cursor, self.message_type, false)? else {
-                break;
-            };
-            match frame {
-                PayloadFrame::DeferredPayloadHash if deferred_hash.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::DeferredPayloadHash => deferred_hash = Some(payload),
-                _ => {}
+        for frame in Frames::new(frame_cursor, self.message_type, false) {
+            match frame? {
+                (Some(PayloadFrame::Padding) | None, _) => {}
+                (Some(PayloadFrame::DeferredPayloadHash), payload) => if deferred_hash.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(_), _) => return Err(Error::HandshakeFailed),
             }
-            frame_cursor = remaining;
         }
         
         if let Some(true) = deferred_hash.map(|s| s.is_empty()) {
@@ -972,25 +978,25 @@ impl <'a> MessageReader<'a> {
             return Err(Error::Internal);
         }
 
-        let mut frame_cursor = &self.payload[1..];
+        let frame_cursor = &self.payload[1..];
         let mut transport_params = None;
         let mut application_payload = None;
         let mut zero_rtt_accepted = None;
 
-        loop {
-            let Some((frame, payload, remaining)) = PayloadFrame::next_frame(frame_cursor, self.message_type, false)? else {
-                break;
-            };
-            match frame {
-                PayloadFrame::ApplicationPayload if application_payload.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::ApplicationPayload => application_payload = Some(payload),
-                PayloadFrame::TransportParameters if transport_params.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::TransportParameters => transport_params = Some(payload),
-                PayloadFrame::ZeroRttAccepted if zero_rtt_accepted.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::ZeroRttAccepted => zero_rtt_accepted = Some(true),
-                _ => {}
+        for frame in Frames::new(frame_cursor, self.message_type, false) {
+            match frame? {
+                (Some(PayloadFrame::Padding) | None, _) => {}
+                (Some(PayloadFrame::ApplicationPayload), payload) => if application_payload.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(PayloadFrame::TransportParameters), payload) => if transport_params.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(PayloadFrame::ZeroRttAccepted), _payload) => if zero_rtt_accepted.replace(true).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                (Some(_), _) => return Err(Error::HandshakeFailed),
             }
-            frame_cursor = remaining;
         }
         
         if let Some(true) = application_payload.map(|s| s.is_empty()) {
@@ -1015,19 +1021,17 @@ impl <'a> MessageReader<'a> {
             _ => return Err(Error::Internal),
         }
 
-        let mut frame_cursor = &self.payload[1..];
+        let frame_cursor = &self.payload[1..];
         let mut final_payload = None;
 
-        loop {
-            let Some((frame, payload, remaining)) = PayloadFrame::next_frame(frame_cursor, self.message_type, false)? else {
-                break;
-            };
-            match frame {
-                PayloadFrame::ApplicationPayload if final_payload.is_some() => return Err(Error::HandshakeFailed),
-                PayloadFrame::ApplicationPayload => final_payload = Some(payload),
-                _ => {}
+        for frame in Frames::new(frame_cursor, self.message_type, false) {
+            match frame? {
+                (None, _) => {},
+                (Some(PayloadFrame::ApplicationPayload), payload) => if final_payload.replace(payload).is_some() {
+                    return Err(Error::HandshakeFailed);
+                },
+                _ => return Err(Error::HandshakeFailed),
             }
-            frame_cursor = remaining;
         }
 
         match final_payload {
