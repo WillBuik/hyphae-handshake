@@ -13,7 +13,8 @@ use std::net::{SocketAddr, UdpSocket};
 use anyhow::Result;
 use base64ct::{Base64, Encoding as _};
 use quinn::{Endpoint, VarInt};
-use rand_core::OsRng;
+use getrandom::SysRng;
+use rand_core::UnwrapErr;
 
 use quinn_hyphae::{
     HandshakeBuilder,
@@ -44,7 +45,7 @@ async fn main() -> Result<()> {
 }
 
 fn create_endpoint(name: &str) -> Result<(Endpoint, String)> {
-    let secret_key = RustCryptoBackend.new_secret_key(&mut OsRng);
+    let secret_key = RustCryptoBackend.new_secret_key(&mut UnwrapErr(SysRng));
     let public_key = Base64::encode_string(&RustCryptoBackend.public_key(&secret_key));
 
     let socket = UdpSocket::bind("127.0.0.1:0")?;

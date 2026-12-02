@@ -2,12 +2,12 @@
 //! HKDF (BLAKE2s/b and SHA-256/512).
 //! 
 
-use aes_gcm::{aes::Aes256, Aes256Gcm};
-use blake2::{Digest, digest::{FixedOutputReset, Output}};
-use chacha20::{cipher::{BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
-use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit};
-use rand_core::{CryptoRng, RngCore};
-use zeroize::Zeroize;
+use aes_gcm::{aes::{Aes256, cipher::BlockCipherEncrypt}, Aes256Gcm};
+use blake2::{Digest, digest::{block_api::{Buffer, CoreProxy}, Output}};
+use chacha20::{cipher::{KeyIvInit, StreamCipher, StreamCipherSeek}, ChaCha20};
+use chacha20poly1305::{aead::AeadInOut, ChaCha20Poly1305, KeyInit};
+use rand_core::CryptoRng;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{crypto::{noise::{x25519::SecretKey, AskChain, HandshakeState}, transport::BuiltinTransportCrypto, CryptoBackend, HYPHAE_AEAD_NONCE_LEN, HYPHAE_AEAD_TAG_LEN}, handshake::HYPHAE_KEY_ASK_LABEL};
 
@@ -20,11 +20,11 @@ pub struct RustCryptoBackend;
 impl RustCryptoBackend {
     pub const X25519_KEY_SIZE: usize = SecretKey::SIZE;
 
-    pub fn new_secret_key_into(&self, rng: &mut (impl RngCore + CryptoRng), secret_key: &mut [u8; Self::X25519_KEY_SIZE]) {
+    pub fn new_secret_key_into(&self, rng: &mut impl CryptoRng, secret_key: &mut [u8; Self::X25519_KEY_SIZE]) {
         rng.fill_bytes(secret_key.as_mut_slice());
     }
 
-    pub fn new_secret_key(&self, rng: &mut (impl RngCore + CryptoRng)) -> [u8; Self::X25519_KEY_SIZE] {
+    pub fn new_secret_key(&self, rng: &mut impl CryptoRng) -> [u8; Self::X25519_KEY_SIZE] {
         let mut secret_key = [0u8; Self::X25519_KEY_SIZE];
         self.new_secret_key_into(rng, &mut secret_key);
         secret_key
@@ -156,26 +156,17 @@ impl AeadBackend for AesGcm {
     }
 
     fn encrypt_in_place(&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &mut [u8]) -> Result<(), CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = Aes256Gcm::new(packet_key.as_ref().into());
-        let tag_temp = aead.encrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet)
-            .map_err(|_| CryptoError::Internal)?;
-        tag.copy_from_slice(&tag_temp);
+        *tag = aead.encrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into())
+            .map_err(|_| CryptoError::Internal)?.into();
         Ok(())
     }
 
     fn decrypt_in_place<'a> (&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &'a mut [u8]) -> Result<&'a [u8], CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
-
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = Aes256Gcm::new(packet_key.as_ref().into());
-        aead.decrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet, tag.as_ref().into())
+        aead.decrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into(), (&*tag).into())
             .map_err(|_| CryptoError::DecryptionFailed)?;
         
         Ok(packet)
@@ -228,26 +219,17 @@ impl AeadBackend for ChaChaPoly {
     }
 
     fn encrypt_in_place(&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &mut [u8]) -> Result<(), CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = ChaCha20Poly1305::new(packet_key.as_ref().into());
-        let tag_temp = aead.encrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet)
-            .map_err(|_| CryptoError::Internal)?;
-        tag.copy_from_slice(&tag_temp);
+        *tag = aead.encrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into())
+            .map_err(|_| CryptoError::Internal)?.into();
         Ok(())
     }
 
     fn decrypt_in_place<'a> (&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &'a mut [u8]) -> Result<&'a [u8], CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
-
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = ChaCha20Poly1305::new(packet_key.as_ref().into());
-        aead.decrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet, tag.as_ref().into())
+        aead.decrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into(), (&*tag).into())
             .map_err(|_| CryptoError::DecryptionFailed)?;
         
         Ok(packet)
@@ -500,29 +482,33 @@ impl HashBackend for Sha512 {
     }
 }
 
-fn hash_into_with_digest<'a, D: Digest + FixedOutputReset> (hash: &mut Output<D>, mix_hash: bool, inputs: impl IntoIterator<Item = &'a [u8]>) {
-    // Todo: RustCrypto's hashers don't support zeroize until 0.11.
-    // For now, reset and hope for the best...
+fn hash_into_with_digest<'a, D> (hash: &mut Output<D>, mix_hash: bool, inputs: impl IntoIterator<Item = &'a [u8]>) 
+where
+    D: Digest + CoreProxy, // TODO ask upstream RustCrypto to fix this
+    D::Core: ZeroizeOnDrop,
+    Buffer<D::Core>: ZeroizeOnDrop,
+{
     let mut digest = match mix_hash {
         true => D::new_with_prefix(&hash),
         false => D::new(),
     };
     inputs.into_iter().for_each(|input| Digest::update(&mut digest, input));
-    Digest::finalize_into_reset(&mut digest, hash);
+    Digest::finalize_into(digest, hash);
 }
 
 #[cfg(test)]
 mod tests {
-    use hmac::Mac;
-    use rand_core::{OsRng, RngCore};
+    use hmac::{KeyInit, Mac};
+    use rand::{Rng, rngs::StdRng, SeedableRng};
 
     use crate::crypto::backends::HashExt;
 
     use super::*;
 
+    // TODO: If used more than once per test, pass RNG here
     fn random_hash<H: HashBackend> (hash_impl: &H) -> H::Hash {
         let mut random_hash = hash_impl.zeros();
-        OsRng.fill_bytes(hash_impl.hash_as_mut_slice(&mut random_hash));
+        StdRng::seed_from_u64(0).fill_bytes(hash_impl.hash_as_mut_slice(&mut random_hash));
         random_hash
     }
 
@@ -534,7 +520,7 @@ mod tests {
         let mut hmac = Blake2s.zeros();
         Blake2s.hmac(&key,&mut hmac, inputs.iter().copied());
 
-        let mut hmac_rc_inst: hmac::SimpleHmac<blake2::Blake2s256> = <hmac::SimpleHmac<blake2::Blake2s256> as Mac>::new_from_slice(key.as_ref()).unwrap();
+        let mut hmac_rc_inst: hmac::SimpleHmac<blake2::Blake2s256> = hmac::SimpleHmac::<blake2::Blake2s256>::new_from_slice(key.as_ref()).unwrap();
         inputs.into_iter().for_each(|input| hmac_rc_inst.update(input));
         let hmac_rc = hmac_rc_inst.finalize().into_bytes();
         assert_eq!(hmac.as_ref(), hmac_rc.as_slice());

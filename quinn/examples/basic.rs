@@ -2,7 +2,8 @@ use std::{env, net::UdpSocket, process};
 
 use anyhow::Result;
 use base64ct::Encoding;
-use rand_core::OsRng;
+use getrandom::SysRng;
+use rand_core::UnwrapErr;
 use quinn::Endpoint;
 
 use quinn_hyphae::{
@@ -19,7 +20,7 @@ const CLIENT_ADDR: &'static str = "127.0.0.1:0";
 async fn main() -> Result<()> {
     let is_server = args_is_server();
 
-    let secret_key = RustCryptoBackend.new_secret_key(&mut OsRng);
+    let secret_key = RustCryptoBackend.new_secret_key(&mut UnwrapErr(SysRng));
     let public_key = RustCryptoBackend.public_key(&secret_key);
     let public_key_b64 = base64ct::Base64::encode_string(&public_key);
 

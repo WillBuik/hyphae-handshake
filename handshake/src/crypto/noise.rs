@@ -1,6 +1,6 @@
 use std::iter::once;
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{backends::{AeadBackend, HashBackend, HashExt}, CryptoError, SymmetricKey, HYPHAE_AEAD_TAG_LEN};
@@ -203,7 +203,7 @@ impl HandshakeKeys {
         Ok(&self.rs)
     }
 
-    pub fn init_ephemeral_rng(&mut self, rng: &mut (impl CryptoRng + RngCore)) -> Result<(), CryptoError> {
+    pub fn init_ephemeral_rng(&mut self, rng: &mut impl CryptoRng) -> Result<(), CryptoError> {
         self.validity_set(0, Self::STATE_HAS_E)?;
         self.e_secret = SecretKey::new_from_rng(rng);
         Ok(())
@@ -296,7 +296,7 @@ impl<A: AeadBackend, H: HashBackend> HandshakeState<A, H> {
         Ok((handshake, aead, hash))
     }
 
-    pub fn initialize<'a> (&mut self, rng: &mut (impl CryptoRng + RngCore), protocol_name: &str, initiator: bool, prologue: impl Iterator<Item = &'a[u8]>, s: Option<&SecretKey>, rs: Option<&PublicKey>) -> Result<(), CryptoError> {
+    pub fn initialize<'a> (&mut self, rng: &mut impl CryptoRng, protocol_name: &str, initiator: bool, prologue: impl Iterator<Item = &'a[u8]>, s: Option<&SecretKey>, rs: Option<&PublicKey>) -> Result<(), CryptoError> {
         if !self.is_reset() {
             return Err(CryptoError::InvalidState);
         }
@@ -639,7 +639,7 @@ impl<A: AeadBackend, H: HashBackend> HandshakeState<A, H> {
 }
 
 impl <A: AeadBackend, H: HashBackend> NoiseHandshake for HandshakeState<A, H> {
-    fn initialize<'a> (&mut self, rng: &mut (impl rand_core::CryptoRng + rand_core::RngCore), protocol_name: &str, initiator: bool, prologue: impl Iterator<Item = &'a[u8]>, s: Option<super::SecretKeySetup>, rs: Option<&[u8]>) -> Result<(), super::CryptoError> {
+    fn initialize<'a> (&mut self, rng: &mut impl CryptoRng, protocol_name: &str, initiator: bool, prologue: impl Iterator<Item = &'a[u8]>, s: Option<super::SecretKeySetup>, rs: Option<&[u8]>) -> Result<(), super::CryptoError> {
         let s = match s {
             None => None,
             Some(SecretKeySetup::BackendRemote) => return Err(CryptoError::UnsupportedSecretKey),
@@ -700,7 +700,8 @@ impl <A: AeadBackend, H: HashBackend> NoiseHandshake for HandshakeState<A, H> {
 mod tests {
     use std::ops::Range;
 
-    use rand_core::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
+    use rand_core::Rng;
 
     use crate::{crypto::{backends::rustcrypto::{AnyAead, AnyHash, Blake2b, Blake2s, ChaChaPoly, RustCryptoBackend}, noise::patterns::{PreMessageTokens, ALL_HANDSHAKE_PATTERNS}, CryptoBackend}, handshake::HYPHAE_KEY_ASK_LABEL};
 
@@ -731,16 +732,17 @@ mod tests {
 
     #[test]
     fn noise_round_trip_with_snow() {
+        let mut rng = StdRng::seed_from_u64(0);
         let mut protocols = Vec::new();
         for handshake in ALL_HANDSHAKE_PATTERNS {
             protocols.push(format!("Noise_{}_25519_ChaChaPoly_BLAKE2s", handshake.name()));
         }
 
         for protocol_name in protocols.iter() {
-            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, true, 0..0);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, false, 0..0);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, true, 1..1024);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, false, 1..1024);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, true, 0..0, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, false, 0..0, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, true, 1..1024, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2s>(protocol_name, false, 1..1024, &mut rng);
         }
 
         protocols.clear();
@@ -749,10 +751,10 @@ mod tests {
         }
 
         for protocol_name in protocols.iter() {
-            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, true, 0..0);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, false, 0..0);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, true, 1..1024);
-            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, false, 1..1024);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, true, 0..0, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, false, 0..0, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, true, 1..1024, &mut rng);
+            compare_handshake_with_snow::<ChaChaPoly, Blake2b>(protocol_name, false, 1..1024, &mut rng);
         }
 
         protocols.clear();
@@ -768,23 +770,24 @@ mod tests {
         }
 
         for protocol_name in protocols.iter() {
-            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, true, 0..0);
-            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, false, 0..0);
-            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, true, 1..1024);
-            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, false, 1..1024);
+            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, true, 0..0, &mut rng);
+            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, false, 0..0, &mut rng);
+            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, true, 1..1024, &mut rng);
+            compare_handshake_with_snow::<AnyAead, AnyHash>(protocol_name, false, 1..1024, &mut rng);
         }
     }
 
     #[test]
     fn noise_round_trip() {
+        let mut rng = StdRng::seed_from_u64(0);
         let mut protocols = Vec::new();
         for handshake in ALL_HANDSHAKE_PATTERNS {
             protocols.push(format!("Noise_{}_25519_ChaChaPoly_BLAKE2s", handshake.name()));
         }
 
         for protocol_name in protocols.iter() {
-            handshake_round_trip::<ChaChaPoly, Blake2s>(protocol_name, 0..0);
-            handshake_round_trip::<ChaChaPoly, Blake2s>(protocol_name, 1..1024);
+            handshake_round_trip::<ChaChaPoly, Blake2s>(protocol_name, 0..0, &mut rng);
+            handshake_round_trip::<ChaChaPoly, Blake2s>(protocol_name, 1..1024, &mut rng);
         }
 
         protocols.clear();
@@ -793,8 +796,8 @@ mod tests {
         }
 
         for protocol_name in protocols.iter() {
-            handshake_round_trip::<ChaChaPoly, Blake2b>(protocol_name, 0..0);
-            handshake_round_trip::<ChaChaPoly, Blake2b>(protocol_name, 1..1024);
+            handshake_round_trip::<ChaChaPoly, Blake2b>(protocol_name, 0..0, &mut rng);
+            handshake_round_trip::<ChaChaPoly, Blake2b>(protocol_name, 1..1024, &mut rng);
         }
         
         protocols.clear();
@@ -811,18 +814,19 @@ mod tests {
 
         for protocol_name in protocols.iter() {
             assert!(RustCryptoBackend.protocol_supported(&protocol_name));
-            handshake_round_trip::<AnyAead, AnyHash>(protocol_name, 0..0);
-            handshake_round_trip::<AnyAead, AnyHash>(protocol_name, 1..1024);
+            handshake_round_trip::<AnyAead, AnyHash>(protocol_name, 0..0, &mut rng);
+            handshake_round_trip::<AnyAead, AnyHash>(protocol_name, 1..1024, &mut rng);
         }
     }
 
     #[test]
     fn handshake_dh_validity() {
-        let re_secret = SecretKey::new_from_rng(&mut OsRng);
+        let mut rng = StdRng::seed_from_u64(0);
+        let re_secret = SecretKey::new_from_rng(&mut rng);
         let re_public = re_secret.public();
 
         let mut handshake_keys = HandshakeKeys::default();
-        handshake_keys.init_ephemeral_rng(&mut OsRng).unwrap();
+        handshake_keys.init_ephemeral_rng(&mut rng).unwrap();
         handshake_keys.set_remote_ephemeral(re_public.as_ref()).unwrap();
 
         let e_public = handshake_keys.ephemeral_public().unwrap();
@@ -831,26 +835,26 @@ mod tests {
         assert_eq!(ee.as_ref(), r_ee.as_ref());
     }
 
-    fn generate_random_payload(payload_size_range: &Range<usize>) -> Vec<u8> {
+    fn generate_random_payload(payload_size_range: &Range<usize>, rng: &mut impl Rng) -> Vec<u8> {
         let len = 
-            (OsRng.next_u64()
+            (rng.next_u64()
             .checked_rem(payload_size_range.len() as u64)
             .unwrap_or_default() as usize)
             + payload_size_range.start;
 
         let mut payload = vec![0u8; len];
-        OsRng.fill_bytes(&mut payload);
+        rng.fill_bytes(&mut payload);
         payload
     }
 
-    fn handshake_round_trip<A: AeadBackend, H: HashBackend> (protocol_name: &str, payload_size_range: Range<usize>) {
+    fn handshake_round_trip<A: AeadBackend, H: HashBackend> (protocol_name: &str, payload_size_range: Range<usize>, rng: &mut impl CryptoRng) {
         let handshake_info = format!("({protocol_name} {payload_size_range:?})");
 
         let (handshake_params, _, _, _) = parse_protocol_name(protocol_name).unwrap();
 
         let needs_static_secret = handshake_params.pattern().is_authenticating();
-        let key_init_static_secret = needs_static_secret.0.then(|| SecretKey::new_from_rng(&mut OsRng));
-        let key_resp_static_secret = needs_static_secret.1.then(|| SecretKey::new_from_rng(&mut OsRng));
+        let key_init_static_secret = needs_static_secret.0.then(|| SecretKey::new_from_rng(rng));
+        let key_resp_static_secret = needs_static_secret.1.then(|| SecretKey::new_from_rng(rng));
         let key_init_static_public = key_init_static_secret.as_ref().map(SecretKey::public);
         let key_resp_static_public = key_resp_static_secret.as_ref().map(SecretKey::public);
 
@@ -863,9 +867,9 @@ mod tests {
         assert!(handshake_i.is_reset());
         assert!(handshake_r.is_reset());
         
-        let prologue = generate_random_payload(&payload_size_range);
-        handshake_i.initialize(&mut OsRng, protocol_name, true, once(prologue.as_ref()), key_init_static_secret.as_ref(), init_rs.as_ref()).unwrap();
-        handshake_r.initialize(&mut OsRng, protocol_name, false, once(prologue.as_ref()), key_resp_static_secret.as_ref(), resp_rs.as_ref()).unwrap();
+        let prologue = generate_random_payload(&payload_size_range, rng);
+        handshake_i.initialize(rng, protocol_name, true, once(prologue.as_ref()), key_init_static_secret.as_ref(), init_rs.as_ref()).unwrap();
+        handshake_r.initialize(rng, protocol_name, false, once(prologue.as_ref()), key_resp_static_secret.as_ref(), resp_rs.as_ref()).unwrap();
 
         assert_eq!(handshake_i.current_handshake_hash(), handshake_r.current_handshake_hash(), "handshake hash diverged at premessage {handshake_info}");
 
@@ -874,7 +878,7 @@ mod tests {
 
         let mut step = 0u32;
         while !handshake_i.is_complete() {
-            let payload = generate_random_payload(&payload_size_range);
+            let payload = generate_random_payload(&payload_size_range, rng);
 
             assert!(!handshake_r.is_complete());
             assert_ne!(handshake_i.is_my_turn(), handshake_r.is_my_turn());
@@ -909,7 +913,7 @@ mod tests {
         assert_eq!(handshake_r.remote_static(), key_init_static_public.as_ref().map(PublicKey::as_ref));
     }
 
-    fn compare_handshake_with_snow<A: AeadBackend, H: HashBackend> (protocol_name: &str, initiator: bool, payload_size_range: Range<usize>) {
+    fn compare_handshake_with_snow<A: AeadBackend, H: HashBackend> (protocol_name: &str, initiator: bool, payload_size_range: Range<usize>, rng: &mut impl CryptoRng) {
         let handshake_info = format!("({protocol_name} {initiator} {payload_size_range:?})");
 
         let (handshake_params, _, _, _) = parse_protocol_name(protocol_name).unwrap();
@@ -920,9 +924,9 @@ mod tests {
             false => (resp_auth, init_auth),
         };
         let handshake_static_secret =
-            handshake_auth.then(|| SecretKey::new_from_rng(&mut OsRng));
+            handshake_auth.then(|| SecretKey::new_from_rng(rng));
         let snow_static_secret =
-            snow_auth.then(|| SecretKey::new_from_rng(&mut OsRng));
+            snow_auth.then(|| SecretKey::new_from_rng(rng));
         
         let handshake_desc = handshake_params.pattern().handshake_desc();
         let (handshake_premessages, snow_premessages) = match initiator {
@@ -932,21 +936,21 @@ mod tests {
         let handshake_rs = matches!(snow_premessages, PreMessageTokens::S).then(|| snow_static_secret.as_ref().unwrap().public());
         let snow_rs = matches!(handshake_premessages, PreMessageTokens::S).then(|| handshake_static_secret.as_ref().unwrap().public());
 
-        let prologue = generate_random_payload(&payload_size_range);
+        let prologue = generate_random_payload(&payload_size_range, rng);
 
         let mut handshake: HandshakeState<A, H> = HandshakeState::default();
         assert!(handshake.is_reset());
-        handshake.initialize(&mut OsRng, protocol_name, initiator, once(prologue.as_ref()), handshake_static_secret.as_ref(), handshake_rs.as_ref()).unwrap();
+        handshake.initialize(rng, protocol_name, initiator, once(prologue.as_ref()), handshake_static_secret.as_ref(), handshake_rs.as_ref()).unwrap();
 
         let mut builder_snow = snow::Builder::new(protocol_name.parse().unwrap()).prologue(&prologue);
         if let Some(s) = &snow_static_secret {
-            builder_snow = builder_snow.local_private_key(s.as_bytes());
+            builder_snow = builder_snow.unwrap().local_private_key(s.as_bytes());
         }if let Some(rs) = &snow_rs {
-            builder_snow = builder_snow.remote_public_key(rs.as_ref());
+            builder_snow = builder_snow.unwrap().remote_public_key(rs.as_ref());
         }
         let mut handshake_snow = match initiator {
-            true => builder_snow.build_responder().unwrap(),
-            false => builder_snow.build_initiator().unwrap(),
+            true => builder_snow.unwrap().build_responder().unwrap(),
+            false => builder_snow.unwrap().build_initiator().unwrap(),
         };
 
         assert_eq!(handshake.current_handshake_hash(), handshake_snow.get_handshake_hash(), "handshake hash diverged at premessage {handshake_info}");
@@ -955,7 +959,7 @@ mod tests {
 
         let mut step = 0u32;
         while !handshake.is_complete() {
-            let payload = generate_random_payload(&payload_size_range);
+            let payload = generate_random_payload(&payload_size_range, rng);
 
             assert!(!handshake_snow.is_handshake_finished());
             assert_ne!(handshake.is_my_turn(), handshake_snow.is_my_turn());

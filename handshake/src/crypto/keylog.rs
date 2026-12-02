@@ -133,7 +133,7 @@ where
 {
     fn initialize<'a> (
         &mut self,
-        rng: &mut (impl rand_core::CryptoRng + rand_core::RngCore),
+        rng: &mut impl rand_core::CryptoRng,
         protocol_name: &str,
         initiator: bool,
         prologue: impl Iterator<Item = &'a[u8]>,

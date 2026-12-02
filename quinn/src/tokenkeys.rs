@@ -7,7 +7,8 @@
 
 use hyphae_handshake::crypto::{SymmetricKey, SyncCryptoBackend, TransportCrypto, HYPHAE_AEAD_TAG_LEN};
 use quinn_proto::crypto::{AeadKey, HandshakeTokenKey, HmacKey};
-use rand_core::{OsRng, RngCore};
+use getrandom::SysRng;
+use rand_core::{Rng, UnwrapErr};
 
 pub struct HyphaeHmacKey<B: SyncCryptoBackend> {
     crypto: B::InitialCrypto,
@@ -18,7 +19,7 @@ impl <B: SyncCryptoBackend> HyphaeHmacKey<B> {
     pub fn new(crypto_backend: &B) -> Self {
         let crypto = crypto_backend.initial_crypto();
         let mut key = crypto.zeros_hash();
-        OsRng.fill_bytes(crypto.hash_as_mut_slice(&mut key));
+        UnwrapErr(SysRng).fill_bytes(crypto.hash_as_mut_slice(&mut key));
         Self {
             crypto,
             key,
@@ -56,7 +57,7 @@ impl <B: SyncCryptoBackend> HyphaeHandshakeTokenKey<B> {
     pub fn new(crypto_backend: &B) -> Self {
         let crypto = crypto_backend.initial_crypto();
         let mut key = crypto.zeros_hash();
-        OsRng.fill_bytes(crypto.hash_as_mut_slice(&mut key));
+        UnwrapErr(SysRng).fill_bytes(crypto.hash_as_mut_slice(&mut key));
         Self {
             crypto,
             key,

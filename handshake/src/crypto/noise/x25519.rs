@@ -1,5 +1,5 @@
 use curve25519_dalek::MontgomeryPoint;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::crypto::CryptoError;
@@ -12,7 +12,7 @@ pub struct SecretKey ([u8; X25519_BYTES]);
 impl SecretKey {
     pub const SIZE: usize = X25519_BYTES;
 
-    pub(crate) fn new_from_rng(rng: &mut (impl CryptoRng + RngCore)) -> Self {
+    pub(crate) fn new_from_rng(rng: &mut impl CryptoRng) -> Self {
         let mut secret = SecretKey::default();
         rng.fill_bytes(&mut secret.0);
         secret
@@ -80,16 +80,16 @@ impl AsRef<[u8]> for SharedSecret {
 
 #[cfg(test)]
 mod tests {
-    use rand_core::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
 
     use super::*;
 
     #[test]
     fn x25519_diffie_hellman() {
-        let a_secret = SecretKey::new_from_rng(&mut OsRng);
+        let a_secret = SecretKey::new_from_rng(&mut StdRng::seed_from_u64(0));
         let a_public = a_secret.public();
 
-        let b_secret = SecretKey::new_from_rng(&mut OsRng);
+        let b_secret = SecretKey::new_from_rng(&mut StdRng::seed_from_u64(1));
         let b_public = b_secret.public();
 
         let a_dh = a_secret.diffie_hellman(&b_public);
