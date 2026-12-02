@@ -2,10 +2,10 @@
 //! HKDF (BLAKE2s/b and SHA-256/512).
 //! 
 
-use aes_gcm::{aes::Aes256, Aes256Gcm};
+use aes_gcm::{aes::{Aes256, cipher::BlockCipherEncrypt}, Aes256Gcm};
 use blake2::{Digest, digest::{block_api::{Buffer, CoreProxy}, Output}};
-use chacha20::{cipher::{BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
-use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit};
+use chacha20::{cipher::{KeyIvInit, StreamCipher, StreamCipherSeek}, ChaCha20};
+use chacha20poly1305::{aead::AeadInOut, ChaCha20Poly1305, KeyInit};
 use rand_core::CryptoRng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -156,26 +156,17 @@ impl AeadBackend for AesGcm {
     }
 
     fn encrypt_in_place(&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &mut [u8]) -> Result<(), CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = Aes256Gcm::new(packet_key.as_ref().into());
-        let tag_temp = aead.encrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet)
-            .map_err(|_| CryptoError::Internal)?;
-        tag.copy_from_slice(&tag_temp);
+        *tag = aead.encrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into())
+            .map_err(|_| CryptoError::Internal)?.into();
         Ok(())
     }
 
     fn decrypt_in_place<'a> (&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &'a mut [u8]) -> Result<&'a [u8], CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
-
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = Aes256Gcm::new(packet_key.as_ref().into());
-        aead.decrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet, tag.as_ref().into())
+        aead.decrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into(), (&*tag).into())
             .map_err(|_| CryptoError::DecryptionFailed)?;
         
         Ok(packet)
@@ -228,26 +219,17 @@ impl AeadBackend for ChaChaPoly {
     }
 
     fn encrypt_in_place(&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &mut [u8]) -> Result<(), CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = ChaCha20Poly1305::new(packet_key.as_ref().into());
-        let tag_temp = aead.encrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet)
-            .map_err(|_| CryptoError::Internal)?;
-        tag.copy_from_slice(&tag_temp);
+        *tag = aead.encrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into())
+            .map_err(|_| CryptoError::Internal)?.into();
         Ok(())
     }
 
     fn decrypt_in_place<'a> (&self, packet_key: &SymmetricKey, packet_id: u64, ad: &[u8], buffer: &'a mut [u8]) -> Result<&'a [u8], CryptoError> {
-        if buffer.len() < HYPHAE_AEAD_TAG_LEN {
-            return Err(CryptoError::Internal);
-        }
-        let (packet, tag) = buffer.split_at_mut(buffer.len() - HYPHAE_AEAD_TAG_LEN);
-
+        let (packet, tag) = buffer.split_last_chunk_mut::<HYPHAE_AEAD_TAG_LEN>().ok_or(CryptoError::Internal)?;
         let aead = ChaCha20Poly1305::new(packet_key.as_ref().into());
-        aead.decrypt_in_place_detached(Self::nonce(packet_id).as_ref().into(), ad, packet, tag.as_ref().into())
+        aead.decrypt_inout_detached((&Self::nonce(packet_id)).into(), ad, packet.into(), (&*tag).into())
             .map_err(|_| CryptoError::DecryptionFailed)?;
         
         Ok(packet)
