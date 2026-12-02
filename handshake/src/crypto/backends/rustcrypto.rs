@@ -3,11 +3,11 @@
 //! 
 
 use aes_gcm::{aes::Aes256, Aes256Gcm};
-use blake2::{Digest, digest::{FixedOutputReset, Output}};
+use blake2::{Digest, digest::{block_api::{Buffer, CoreProxy}, Output}};
 use chacha20::{cipher::{BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
 use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit};
 use rand_core::CryptoRng;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{crypto::{noise::{x25519::SecretKey, AskChain, HandshakeState}, transport::BuiltinTransportCrypto, CryptoBackend, HYPHAE_AEAD_NONCE_LEN, HYPHAE_AEAD_TAG_LEN}, handshake::HYPHAE_KEY_ASK_LABEL};
 
@@ -500,20 +500,23 @@ impl HashBackend for Sha512 {
     }
 }
 
-fn hash_into_with_digest<'a, D: Digest + FixedOutputReset> (hash: &mut Output<D>, mix_hash: bool, inputs: impl IntoIterator<Item = &'a [u8]>) {
-    // Todo: RustCrypto's hashers don't support zeroize until 0.11.
-    // For now, reset and hope for the best...
+fn hash_into_with_digest<'a, D> (hash: &mut Output<D>, mix_hash: bool, inputs: impl IntoIterator<Item = &'a [u8]>) 
+where
+    D: Digest + CoreProxy, // TODO ask upstream RustCrypto to fix this
+    D::Core: ZeroizeOnDrop,
+    Buffer<D::Core>: ZeroizeOnDrop,
+{
     let mut digest = match mix_hash {
         true => D::new_with_prefix(&hash),
         false => D::new(),
     };
     inputs.into_iter().for_each(|input| Digest::update(&mut digest, input));
-    Digest::finalize_into_reset(&mut digest, hash);
+    Digest::finalize_into(digest, hash);
 }
 
 #[cfg(test)]
 mod tests {
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     use rand::{Rng, rngs::StdRng, SeedableRng};
 
     use crate::crypto::backends::HashExt;
@@ -535,7 +538,7 @@ mod tests {
         let mut hmac = Blake2s.zeros();
         Blake2s.hmac(&key,&mut hmac, inputs.iter().copied());
 
-        let mut hmac_rc_inst: hmac::SimpleHmac<blake2::Blake2s256> = <hmac::SimpleHmac<blake2::Blake2s256> as Mac>::new_from_slice(key.as_ref()).unwrap();
+        let mut hmac_rc_inst: hmac::SimpleHmac<blake2::Blake2s256> = hmac::SimpleHmac::<blake2::Blake2s256>::new_from_slice(key.as_ref()).unwrap();
         inputs.into_iter().for_each(|input| hmac_rc_inst.update(input));
         let hmac_rc = hmac_rc_inst.finalize().into_bytes();
         assert_eq!(hmac.as_ref(), hmac_rc.as_slice());
