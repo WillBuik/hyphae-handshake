@@ -4,7 +4,7 @@
 
 use aes_gcm::{aes::Aes256, Aes256Gcm};
 use blake2::{Digest, digest::{FixedOutputReset, Output}};
-use chacha20::{cipher::{BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
+use chacha20::{cipher::{Block, BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
 use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroize;
@@ -182,18 +182,17 @@ impl AeadBackend for AesGcm {
     }
 
     fn header_protection_mask(&self, header_key: &SymmetricKey, sample: &[u8], mask: &mut [u8]) -> Result<(), CryptoError> {
-        if sample.len() != HYPHAE_HEADER_SAMPLE_LEN ||
-           mask.len() > HYPHAE_HEADER_MASK_MAX_LEN
+        let sample: &[u8; HYPHAE_HEADER_SAMPLE_LEN] = sample.try_into().map_err(|_| CryptoError::Internal)?;
+        if mask.len() > HYPHAE_HEADER_MASK_MAX_LEN
         {
             return Err(CryptoError::Internal)
         }
 
-        let mut sample_block = [0u8; HYPHAE_HEADER_SAMPLE_LEN];
-        sample_block.copy_from_slice(sample);
+        let mut block = Block::<Aes256>::default();
 
         let cipher = Aes256::new(header_key.as_ref().into());
-        cipher.encrypt_block(&mut sample_block.into());
-        mask.copy_from_slice(&sample_block[0..mask.len()]);
+        cipher.encrypt_block_b2b(sample.into(), &mut block);
+        mask.copy_from_slice(&block[0..mask.len()]);
 
         Ok(())
     }
@@ -513,6 +512,7 @@ fn hash_into_with_digest<'a, D: Digest + FixedOutputReset> (hash: &mut Output<D>
 
 #[cfg(test)]
 mod tests {
+    use hex_literal::hex;
     use hmac::Mac;
     use rand_core::{OsRng, RngCore};
 
@@ -560,5 +560,21 @@ mod tests {
         assert_eq!(output1.as_ref(), &output_rc[0..32]);
         assert_eq!(output2.as_ref(), &output_rc[32..48]);
         assert_eq!(output3.as_ref(), &output_rc[64..]);
+    }
+
+    #[test]
+    fn aes_header_protection_mask() {
+        // Test vectors from FIPS-197 C.3
+        let key_vector = hex!("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        let sample_vector = hex!("00112233445566778899aabbccddeeff");
+        let mask_vector = hex!("8ea2b7ca516745bfeafc49904b496089");
+
+        let key = SymmetricKey(key_vector);
+        let mut mask = [0u8; HYPHAE_HEADER_MASK_MAX_LEN];
+
+        AesGcm.header_protection_mask(&key, &sample_vector, &mut mask).unwrap();
+
+        assert_eq!(mask, mask_vector);
+        
     }
 }
