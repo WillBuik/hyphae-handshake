@@ -1,7 +1,7 @@
 //! Traits for Noise handshakes and encryption primitives needed by Hyphae.
 //! 
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::handshake::HandshakeVersion;
@@ -126,7 +126,7 @@ pub trait CryptoBackend {
 pub trait NoiseHandshake {
     fn initialize<'a> (
         &mut self,
-        rng: &mut (impl CryptoRng + RngCore),
+        rng: &mut impl CryptoRng,
         protocol_name: &str,
         initiator: bool,
         prologue: impl Iterator<Item = &'a[u8]>,

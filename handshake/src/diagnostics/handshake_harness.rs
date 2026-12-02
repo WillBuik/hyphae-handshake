@@ -77,7 +77,7 @@ where
 pub mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use rand_core::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
 
     use crate::{buffer::Buffer, builder::HandshakeBuilder, crypto::{backends::rustcrypto::RustCryptoBackend, noise::patterns::HandshakePattern, SecretKeySetup}, customization::{HandshakeConfig, HandshakeDriver, HandshakeInfo, PayloadDriver}, Error};
 
@@ -220,7 +220,8 @@ pub mod tests {
         }
     
         fn new_initiator(&self, _server_name: &str, noise_handshake: &mut impl HandshakeInfo) -> Result<Self::Driver, Error> {
-            let s_secret = RustCryptoBackend.new_secret_key(&mut OsRng);
+            let mut rng = StdRng::seed_from_u64(0);
+            let s_secret = RustCryptoBackend.new_secret_key(&mut rng);
             let s_public = RustCryptoBackend.public_key(&s_secret);
             let s = match self.handshake {
                 HandshakePattern::XX => {
@@ -229,7 +230,7 @@ pub mod tests {
                 },
                 _ => None,
             };
-            noise_handshake.initialize(&mut OsRng, &self.protocol(), self.prologue(), s, None)?;
+            noise_handshake.initialize(&mut rng, &self.protocol(), self.prologue(), s, None)?;
 
             Ok(TestHandshakeDriver {
                 test: self.test.clone(),
@@ -238,6 +239,7 @@ pub mod tests {
         }
     
         fn new_responder(&self, preamble: &[u8], noise_handshake: &mut impl HandshakeInfo) -> Result<Self::Driver, Error> {
+            let mut rng = StdRng::seed_from_u64(1);
             match self.test {
                 TestCase::ClearPayloadWriteBadFrame => {
                     if preamble != b"\x50" {
@@ -251,7 +253,7 @@ pub mod tests {
                 },
             }
             
-            let s_secret = RustCryptoBackend.new_secret_key(&mut OsRng);
+            let s_secret = RustCryptoBackend.new_secret_key(&mut rng);
             let s_public = RustCryptoBackend.public_key(&s_secret);
             let s = match self.handshake {
                 HandshakePattern::XX => {
@@ -261,7 +263,7 @@ pub mod tests {
                 _ => None,
             };
 
-            noise_handshake.initialize(&mut OsRng, &self.protocol(), self.prologue(), s, None)?;
+            noise_handshake.initialize(&mut rng, &self.protocol(), self.prologue(), s, None)?;
 
             Ok(TestHandshakeDriver {
                 test: self.test.clone(),

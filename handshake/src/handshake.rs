@@ -1,6 +1,6 @@
 use std::{iter::once, mem, ops::Deref};
 
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 
 use crate::{buffer::{AppendOnlyBuffer, Buffer, BufferFullError, MaxLenBuffer, VarIntSize, VarLengthPrefixBuffer}, crypto::{CryptoBackend, CryptoError, NoiseHandshake, SecretKeySetup, SymmetricKey, TransportCrypto}, customization::{HandshakeConfig, HandshakeDriver, HandshakeInfo}, Error};
 
@@ -769,7 +769,7 @@ impl <'a, X: NoiseHandshake> NoiseHandshakeWrapper<'a, X> {
 }
 
 impl <X: NoiseHandshake> HandshakeInfo for NoiseHandshakeWrapper<'_, X> {
-    fn initialize(&mut self, rng: &mut (impl CryptoRng + RngCore), protocol: &str, prologue: &[u8], s: Option<SecretKeySetup>, rs: Option<&[u8]>) -> Result<(), CryptoError> {
+    fn initialize(&mut self, rng: &mut impl CryptoRng, protocol: &str, prologue: &[u8], s: Option<SecretKeySetup>, rs: Option<&[u8]>) -> Result<(), CryptoError> {
         let Some(initiator) = self.initiator else {
             return Err(CryptoError::Internal);
         };

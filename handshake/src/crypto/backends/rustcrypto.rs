@@ -6,7 +6,7 @@ use aes_gcm::{aes::Aes256, Aes256Gcm};
 use blake2::{Digest, digest::{FixedOutputReset, Output}};
 use chacha20::{cipher::{BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherSeek, StreamCipherSeekCore}, ChaCha20};
 use chacha20poly1305::{aead::AeadInPlace, ChaCha20Poly1305, KeyInit};
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::Zeroize;
 
 use crate::{crypto::{noise::{x25519::SecretKey, AskChain, HandshakeState}, transport::BuiltinTransportCrypto, CryptoBackend, HYPHAE_AEAD_NONCE_LEN, HYPHAE_AEAD_TAG_LEN}, handshake::HYPHAE_KEY_ASK_LABEL};
@@ -20,11 +20,11 @@ pub struct RustCryptoBackend;
 impl RustCryptoBackend {
     pub const X25519_KEY_SIZE: usize = SecretKey::SIZE;
 
-    pub fn new_secret_key_into(&self, rng: &mut (impl RngCore + CryptoRng), secret_key: &mut [u8; Self::X25519_KEY_SIZE]) {
+    pub fn new_secret_key_into(&self, rng: &mut impl CryptoRng, secret_key: &mut [u8; Self::X25519_KEY_SIZE]) {
         rng.fill_bytes(secret_key.as_mut_slice());
     }
 
-    pub fn new_secret_key(&self, rng: &mut (impl RngCore + CryptoRng)) -> [u8; Self::X25519_KEY_SIZE] {
+    pub fn new_secret_key(&self, rng: &mut impl CryptoRng) -> [u8; Self::X25519_KEY_SIZE] {
         let mut secret_key = [0u8; Self::X25519_KEY_SIZE];
         self.new_secret_key_into(rng, &mut secret_key);
         secret_key
@@ -514,15 +514,16 @@ fn hash_into_with_digest<'a, D: Digest + FixedOutputReset> (hash: &mut Output<D>
 #[cfg(test)]
 mod tests {
     use hmac::Mac;
-    use rand_core::{OsRng, RngCore};
+    use rand::{Rng, rngs::StdRng, SeedableRng};
 
     use crate::crypto::backends::HashExt;
 
     use super::*;
 
+    // TODO: If used more than once per test, pass RNG here
     fn random_hash<H: HashBackend> (hash_impl: &H) -> H::Hash {
         let mut random_hash = hash_impl.zeros();
-        OsRng.fill_bytes(hash_impl.hash_as_mut_slice(&mut random_hash));
+        StdRng::seed_from_u64(0).fill_bytes(hash_impl.hash_as_mut_slice(&mut random_hash));
         random_hash
     }
 
